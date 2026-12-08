@@ -14,7 +14,7 @@ apps() {
     apk_app tvQuickActionsPro3.7.0Mod
     apk_app art-compiler github:knives69/art-auto-optimizer
     apk_app bluetooth-controler github:saihgupr/AndroidTVBluetooth
-    apk_app smarttube github:yuliskov/SmartTube '^smarttube.*armeabi.*\.apk$'
+    apk_app smarttube github:yuliskov/SmartTube '^[Ss]mart[Tt]ube.*armeabi.*\.apk$'
 }
 
 packages() {
