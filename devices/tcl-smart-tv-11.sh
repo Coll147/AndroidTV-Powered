@@ -97,7 +97,7 @@ packages() {
     # remove_pkg "com.tcl.system.server"             "Servidor de sistema TCL - KEEP: persistente, UID system"
     # remove_pkg "com.tcl.settings"                  "Ajustes TCL (imagen/sonido) - KEEP"
     # remove_pkg "com.tcl.providers.config"          "Proveedor de configuracion TCL - KEEP"
-    # remove_pkg "com.tcl.suspension"                "UNKNOWN: gestion de suspension/standby - KEEP"
+    remove_pkg "com.tcl.suspension"                "UNKNOWN: gestion de suspension/standby - KEEP PD: Quick Panel APP"
     # remove_pkg "com.android.tv.settings"           "Ajustes de Android TV - KEEP"
     # remove_pkg "com.tcl.ttvs"                      "UNKNOWN: TCL TV Services (instalador de apps TCL, 16 MB, UID system) - KEEP hasta probar"
     remove_pkg "com.tcl.guard"                     "UNKNOWN: TCL Guard (UID system, servicio en primer plano) - KEEP hasta probar"
