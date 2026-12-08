@@ -4,13 +4,16 @@
 # generará después un .sh de debloat específico para ese dispositivo.
 #
 #   ./android_dump.sh [collect] [-s SERIAL] [--connect IP:PUERTO] [--raw none|lite|full] [--labels] [--logs]
-#                               [--no-redact] [-o CARPETA]
+#                               [--no-redact] [-o CARPETA_DUMPS]
 #
-# Resultado: android_dump_<modelo>_<fecha>/  +  .tar.gz (y .zip si hay `zip`). ai_report.md es suficiente para la IA.
+# Resultado: UN solo comprimido android_dump_<modelo>_<fecha>.tar.gz en ../dumps (relativo a la carpeta de este script;
+# cámbialo con -o). Dentro va ai_report.md, que es suficiente para la IA. No se deja nada más en disco.
 # Requisitos: bash 4+, adb, awk (gawk/mawk/busybox), sed, grep, sort, tar. Windows: Git Bash o WSL. Sin root.
 set -u
 ADB_BIN="${ADB:-adb}"
-VERSION="1.1"
+VERSION="1.2"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DUMPS_DIR_DEFAULT="$SCRIPT_DIR/../dumps"
 ERR_RE='inaccessible or not found|: not found|Unknown command|Can.t find service|No such file|^Error:|Exception occurred|unknown option|Permission Denial|Segmentation|Aborted|^usage:'
 TIMEOUT_BIN="$(command -v timeout 2>/dev/null || true)"
 TAB="$(printf '\t')"
@@ -62,10 +65,23 @@ this report, write a debloat script for THIS device that improves performance, R
 breaking it. Access is ADB without root. The script plugs into an existing project: all the logic already lives in
 `core/`, so you only write the device file.
 
+## Golden rule: aggressive by default
+The goal is a MINIMAL device. Mark for removal (active `remove_pkg`/`disable_pkg` line) EVERY preinstalled package that
+is not essential. "Essential" means required to keep the minimum functionality of the device: boot and system
+framework, system UI, settings, launcher/home, permissions and package installer, Google Play Services/GSF/Play Store/
+WebView, keyboard, networking (Wi-Fi, Ethernet, network stack), Bluetooth, remote control and input, HDMI/CEC/tuner/TV
+inputs and playback, audio/video/DRM, display, overlays, APEX, chipset packages, and (on phones/watches) telephony,
+SIM, NFC and emergency functions. Everything else (vendor apps, ads, telemetry, recommendations, duplicate Google apps,
+preinstalled streaming/media/games/shopping apps, demo/test/factory tools, update or account services the device can
+live without...) is NOT essential and must be marked for removal, even if the app is popular or "useful".
+Only keep a non-obvious package when removing it would break boot, HDMI/input switching, remote, network, Bluetooth,
+or another minimal function: in that case comment it out and say which function depends on it.
+
 ## Before writing
-Ask ONE round of questions about real usage, matched to the device type (apps and streaming services, SIM/calls/SMS,
-NFC payments, health, vendor account, Google services, casting, voice assistant, remote/CEC, cameras...). Wait for the
-answer. If something stays unanswered, be conservative.
+Ask ONE short round of questions about real usage, matched to the device type (streaming services in use, SIM/calls/SMS,
+NFC payments, health, vendor account, casting, voice assistant, remote/CEC, cameras...). The answers only decide which
+exceptions to KEEP; they never widen the kept set beyond what the user says they use. Wait for the answer. If something
+stays unanswered, apply the golden rule (remove) unless it is a risk of breaking minimal functionality.
 
 ## Project API
 - `remove_pkg PKG "desc"`: uninstall for user 0, disables if that fails.
@@ -87,9 +103,18 @@ DEVICE_MODEL="<model, exactly as in the report>"
 ANDROID_VERSION="<android, number only>"
 
 packages() {
-    # --- Telemetry ---
+    # ===== 1. Telemetry and ads  (removed) =====
     remove_pkg "com.example.ads"        "Vendor ads - home screen recommendations"
+    remove_pkg "com.example.metrics"    "Usage analytics uploader"
+
+    # ===== 2. Vendor bloat  (removed) =====
+    remove_pkg "com.example.shop"       "Preinstalled store shortcut"
+
+    # ===== 3. TV / HDMI / inputs  (kept) =====
     # remove_pkg "com.example.input"    "HDMI inputs - KEEP: removing it loses HDMI switching"
+
+    # ===== 4. Core system  (kept) =====
+    # remove_pkg "com.android.settings" "Settings - KEEP: essential"
 }
 
 tweaks() { apply_tweaks; }            # optional
@@ -100,19 +125,24 @@ main "$@"
 
 ## Coverage
 - List EVERY preinstalled package (partition other than "data", including updated, disabled and removed ones), exactly
-  once. Do not list user-installed apps. Do not invent packages.
-- Group by category (telemetry, vendor bloat, Google, streaming, system, network, hardware...).
-- Active line = will be applied. Commented line = kept. Every line says what the package does; commented lines also say
-  why it is kept.
+  once, kept ones included. Do not list user-installed apps. Do not invent packages.
+- Split the list into clearly labelled categories with a `# ===== N. Name (removed|kept|mixed) =====` header, e.g.
+  telemetry/ads, vendor bloat, preinstalled streaming/media/games, Google apps, system services, network/connectivity,
+  Bluetooth, TV/HDMI/inputs/remote, hardware/chipset, overlays/APEX/framework. Adapt the categories to the device. Inside
+  each category put the active (removed) lines first and the commented (kept) lines after them.
+- Active line = will be removed/disabled (the default for anything non-essential). Commented line = kept because it is
+  essential. Every line says what the package does; commented lines also say why it is kept ("KEEP: ...").
 - If you can search the web, look up unfamiliar packages. If you still cannot identify one, comment it out and start the
   description with "UNKNOWN:".
 
-## Safety (when in doubt, comment it out)
+## Safety (golden rule first; keep only what the minimal device needs, and never what could brick it)
 - Never act on `hint=core` unless I explicitly ask, and warn about the risk. Always keep android, shell, system UI,
   settings, providers, permission controller, package installer, Play Services, GSF, Play Store, WebView, keyboard,
   Bluetooth, networking, remote control, HDMI/tuner inputs, overlays, APEX and chipset packages (qualcomm, mediatek,
   qti, codeaurora).
-- Treat `hint=check` as kept unless you can justify the action.
+- `hint=check`: review one by one. Remove it unless it is essential per the golden rule or tied to a critical function
+  (role holder, IME, device admin, accessibility/notification listener the device needs, shared UID with critical
+  packages). `hint=free`: remove, unless it is essential per the golden rule.
 - On TVs the stock launcher may be removed (tv-utils installs Projectivy first), unless HDMI inputs or system functions
   depend on it. On other devices keep the launcher.
 - A package sharing its UID with critical ones is high risk.
@@ -122,7 +152,8 @@ main "$@"
 ## Output
 1. Device summary and strategy (max 10 lines).
 2. One complete file, `<brand>-<model>-<android version>.sh`, in a single code block.
-3. Counts: total preinstalled, active, commented and the UNKNOWN list. Active plus commented must equal the total.
+3. Counts per category and overall: total preinstalled, active (removed), commented (kept) and the UNKNOWN list.
+   Active plus commented must equal the total.
 4. What to check after running it and which package to restore if something fails.
 EOF
 }
@@ -426,11 +457,15 @@ cmd_collect() {
   [ "$NPK" -gt 0 ] || die "No se pudo construir la lista de paquetes (¿falló 'pm list packages'?). Revisa los avisos arriba."
 
   # ---------------- perfil
-  local model stamp out chars ff mt ma st sf
+  local model stamp out base dumps archive chars ff mt ma st sf
   model="$(gp ro.product.model)"; [ -z "$model" ] && model="$(gp ro.product.device)"; [ -z "$model" ] && model=android
   stamp="$(date +%Y%m%d_%H%M%S)"
-  out="${OUT:-android_dump_$(printf '%s' "$model" | tr -c 'A-Za-z0-9_-' '_')_$stamp}"
-  mkdir -p "$out/raw" || die "No puedo crear $out"
+  base="android_dump_$(printf '%s' "$model" | tr -c 'A-Za-z0-9_-' '_')_$stamp"
+  dumps="${OUT:-$DUMPS_DIR_DEFAULT}"
+  mkdir -p "$dumps" || die "No puedo crear la carpeta de dumps: $dumps"
+  dumps="$(cd "$dumps" && pwd)"; archive="$dumps/$base.tar.gz"
+  out="$W/stage/$base"                                   # staging temporal: se borra al salir (trap)
+  mkdir -p "$out/raw" || die "No puedo crear el directorio temporal"
   chars="$(gp ro.build.characteristics)"
   if grep -q 'android.hardware.type.watch' "$W/features.txt" || printf '%s' "$chars" | grep -q watch; then ff="watch (Wear OS)"
   elif grep -q 'android.hardware.type.television\|android.software.leanback' "$W/features.txt" || printf '%s' "$chars" | grep -q tv; then ff="tv (Android TV / Google TV)"
@@ -491,12 +526,12 @@ cmd_collect() {
   fi
   for f in "$out"/ai_report.md "$out"/packages.csv "$out"/diag.txt; do redact_file "$f" 0; done
   for f in "$out"/raw/*.txt; do [ -f "$f" ] && redact_file "$f" 1; done
-  tar czf "$out.tar.gz" "$out"
-  command -v zip >/dev/null 2>&1 && zip -qr "$out.zip" "$out"
-  local c f2 k2; c=$(awk -F, '{print $NF}' "$W/rows.csv" | sort | uniq -c | awk '{printf "%s=%s ", $2, $1}')
+  local rsz; rsz=$(( $(wc -c < "$out/ai_report.md") / 1024 ))
+  tar czf "$archive" -C "$W/stage" "$base" || die "No pude crear $archive"
+  local c; c=$(awk -F, '{print $NF}' "$W/rows.csv" | sort | uniq -c | awk '{printf "%s=%s ", $2, $1}')
   log ""; log "[+] Paquetes analizados: $NPK  ($c)"
-  log "[+] Informe para la IA : $out/ai_report.md  ($(( $(wc -c < "$out/ai_report.md") / 1024 )) KB)  <- súbelo tal cual (basta con este)"
-  log "[+] Comprimido completo: $out.tar.gz  ($(( $(wc -c < "$out.tar.gz") / 1024 )) KB)$([ -f "$out.zip" ] && echo "  y $out.zip")"
+  log "[+] Dump guardado en   : $archive  ($(( $(wc -c < "$archive") / 1024 )) KB)"
+  log "[+] Para la IA         : extrae ai_report.md (${rsz} KB) -> tar -xzf \"$archive\" -C /tmp \"$base/ai_report.md\"  (basta con ese fichero)"
   [ ${#DIAG[@]} -gt 0 ] && log "[i] ${#DIAG[@]} avisos de recogida (ver diag.txt; la IA los ve en el informe)"
   [ "$REDACT" = 1 ] && log "[i] Redactado: serie, MAC, emails, IPs públicas (en raw/), IDs largos."
 }
@@ -521,7 +556,7 @@ label_pass() {
 }
 
 # ------------------------------------------------------------------------------------------ main
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in collect) shift;; -h|--help) usage; exit 0;; apply|rollback) die "Este script solo genera el informe (no modifica el dispositivo). Pásale ai_report.md a la IA y que ella genere el .sh de debloat.";; esac
 SERIAL=""; CONNECT=""; OUT=""; RAW=lite; LABELS=0; LOGS=0; REDACT=1; SECRETS=()
 while [ $# -gt 0 ]; do
