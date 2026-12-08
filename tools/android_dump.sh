@@ -10,7 +10,7 @@
 # Requisitos: bash 4+, adb, awk (gawk/mawk/busybox), sed, grep, sort, tar. Windows: Git Bash o WSL. Sin root.
 set -u
 ADB_BIN="${ADB:-adb}"
-VERSION="1.0"
+VERSION="1.1"
 ERR_RE='inaccessible or not found|: not found|Unknown command|Can.t find service|No such file|^Error:|Exception occurred|unknown option|Permission Denial|Segmentation|Aborted|^usage:'
 TIMEOUT_BIN="$(command -v timeout 2>/dev/null || true)"
 TAB="$(printf '\t')"
@@ -56,66 +56,88 @@ pick_serial() {  # usa $SERIAL y $CONNECT
 
 # ------------------------------------------------------------------------------------------ prompt/leyenda
 write_prompt() { cat <<'EOF'
-# TAREA PARA LA IA
-Eres un experto en Android (AOSP, skins de fabricante, Wear OS, Android TV/Google TV, Automotive). Con los datos de este
-informe decide qué paquetes de ESTE dispositivo se pueden quitar, deshabilitar o restringir para ganar rendimiento, RAM,
-batería y privacidad SIN romperlo. El acceso es ADB sin root (usuario shell): solo `pm disable-user --user 0`,
-`pm uninstall -k --user 0` (reversibles) y `cmd appops` son viables.
+# TASK FOR THE AI
+You are an Android debloat expert (AOSP, vendor skins, Wear OS, Android TV / Google TV, Automotive). Using the data in
+this report, write a debloat script for THIS device that improves performance, RAM, battery and privacy WITHOUT
+breaking it. Access is ADB without root. The script plugs into an existing project: all the logic already lives in
+`core/`, so you only write the device file.
 
-## Reglas
-1. No inventes. Si no reconoces un paquete y nombre/partición/permisos no bastan, marca UNSURE e indica cómo averiguarlo
-   (buscar el nombre del paquete, comprobar versión/fabricante). Si tienes búsqueda web, úsala para los desconocidos.
-2. Antes de decidir, haz UNA sola ronda de preguntas sobre el uso real (según el tipo de dispositivo: SIM/LTE/eSIM,
-   llamadas/SMS, pagos NFC, salud/fitness, cuenta del fabricante, Google Play/GMS, casting/Chromecast, asistente de voz,
-   mandos/CEC, apps de operador, cámaras...). Si el usuario no responde, usa criterio conservador.
-3. `hint=core` (rol HOME/DIALER/EMERGENCY, launcher, teclado activo, admin de dispositivo, overlays, UID radio/nfc/bluetooth
-   y lista de protegidos) NO se propone quitar salvo petición expresa y avisando del riesgo. `hint=check` (otros roles como
-   SMS/ASSISTANT/BROWSER, A11Y, NLS, PERSISTENT, UID system compartido, apex...) exige pregunta al usuario y/o lote tardío.
-   Los overlays (OVERLAY), apex y paquetes de chipset (qualcomm, mediatek, qti, codeaurora) suelen ser hardware/telefonía.
-4. Prefiere DISABLE a UNINSTALL. Para apps necesarias pero que consumen en segundo plano usa RESTRICT (appops).
-5. Ordena en lotes de 5-10 paquetes por riesgo creciente (lote 1 = lo más seguro) y declara dependencias
-   ("si quitas X, mantén/quita Y"). Un paquete con UID compartido con otros críticos es de riesgo alto.
-6. Usa los datos: pss_mb (RAM real), bg_mah (batería estimada en la ventana medida), procs/svcs/fgs (procesos y servicios
-   vivos), boot (se arranca solo), usage_last (último uso si existe), perms (permisos sensibles concedidos).
-7. Cada propuesta debe justificar el beneficio y el riesgo en <=15 palabras.
+## Before writing
+Ask ONE round of questions about real usage, matched to the device type (apps and streaming services, SIM/calls/SMS,
+NFC payments, health, vendor account, Google services, casting, voice assistant, remote/CEC, cameras...). Wait for the
+answer. If something stays unanswered, be conservative.
 
-## Formato de salida OBLIGATORIO
-A) Resumen del dispositivo y estrategia (máx. 10 líneas).
-B) Preguntas necesarias. Si faltan datos de uso, pregunta ANTES de generar el script y espera respuesta.
-C) Tabla de decisiones para todos los paquetes con hint distinto de core:
-   package | acción (KEEP|DISABLE|UNINSTALL|RESTRICT|UNSURE) | lote (1..N) | riesgo (low|med|high) | motivo (<=15 palabras)
-D) UN script bash completo y ejecutable, `debloat_<modelo>.sh`, en un único bloque de código, que cumpla:
-   - Solo bash + adb + utilidades POSIX. Sin root, sin dependencias externas.
-   - Cabecera con el modelo/build para el que se generó y comprobación al inicio (ro.product.model y
-     ro.build.display.id) que aborta si no coinciden (con opción --force-device para saltarla).
-   - Opciones: -s SERIAL; simulación por defecto y --run para ejecutar; --batch N; --yes; --rollback FICHERO.
-   - Antes de tocar nada: snapshot (`pm list packages -u -f` y `-d`) en una carpeta con fecha y un rollback.txt con un
-     comando de reversión por línea; el subcomando --rollback lo ejecuta.
-   - Lotes ordenados de menor a mayor riesgo. Entre lotes: comprobar que adb responde, que el proceso del launcher sigue
-     vivo y `logcat -d -b crash`; pausa de confirmación (salvo --yes).
-   - Por paquete: comprobar que existe (`pm list packages -u`) y saltar si ya está deshabilitado. DISABLE =
-     `pm disable-user --user 0 PKG` (+ `am force-stop`), reversión `pm enable PKG`. UNINSTALL = `pm uninstall -k --user 0 PKG`,
-     reversión `cmd package install-existing PKG`. RESTRICT = `cmd appops set PKG RUN_ANY_IN_BACKGROUND ignore`,
-     reversión `... default`. Si un método no existe en esta versión de Android, usa la alternativa compatible.
-   - Lista de protegidos embebida (todo hint=core, launcher, teclado activo, `android`, `com.android.shell`): el script se
-     niega a tocarlos aunque aparezcan en las listas.
-   - Cada paquete con un comentario de una línea (motivo y riesgo). Datos del informe, no suposiciones.
-E) Qué comprobar tras cada lote y qué paquete reactivar si algo falla.
+## Project API
+- `remove_pkg PKG "desc"`: uninstall for user 0, disables if that fails.
+- `disable_pkg PKG "desc"`: disable only. Prefer it when in doubt about side effects.
+- `restrict_pkg PKG "desc"`: keep the app, forbid background execution.
+- `set_setting NAMESPACE KEY VALUE`, `set_prop KEY VALUE`: reversible changes, only inside tweaks().
+- `apply_tweaks`: generic performance/telemetry tweaks. It also disables Play Protect checks: ask before using it.
+- `main "$@"`: handles -s, --dry-run, --revert, checks, undo log and reboot. Do not reimplement any of this.
+- `core/tv-utils.sh` (Android TV only): installs and sets Projectivy Launcher and configures tvQuickActions.
+
+## Template
+```bash
+#!/usr/bin/env bash
+source "$(dirname "${BASH_SOURCE[0]}")/../core/core.sh"
+source "$ROOT_DIR/core/tv-utils.sh"   # ONLY if form_factor is tv
+
+DEVICE_NAME="<brand and name>"
+DEVICE_MODEL="<model, exactly as in the report>"
+ANDROID_VERSION="<android, number only>"
+
+packages() {
+    # --- Telemetry ---
+    remove_pkg "com.example.ads"        "Vendor ads - home screen recommendations"
+    # remove_pkg "com.example.input"    "HDMI inputs - KEEP: removing it loses HDMI switching"
+}
+
+tweaks() { apply_tweaks; }            # optional
+notes()  { echo "Manual step..."; }   # optional
+
+main "$@"
+```
+
+## Coverage
+- List EVERY preinstalled package (partition other than "data", including updated, disabled and removed ones), exactly
+  once. Do not list user-installed apps. Do not invent packages.
+- Group by category (telemetry, vendor bloat, Google, streaming, system, network, hardware...).
+- Active line = will be applied. Commented line = kept. Every line says what the package does; commented lines also say
+  why it is kept.
+- If you can search the web, look up unfamiliar packages. If you still cannot identify one, comment it out and start the
+  description with "UNKNOWN:".
+
+## Safety (when in doubt, comment it out)
+- Never act on `hint=core` unless I explicitly ask, and warn about the risk. Always keep android, shell, system UI,
+  settings, providers, permission controller, package installer, Play Services, GSF, Play Store, WebView, keyboard,
+  Bluetooth, networking, remote control, HDMI/tuner inputs, overlays, APEX and chipset packages (qualcomm, mediatek,
+  qti, codeaurora).
+- Treat `hint=check` as kept unless you can justify the action.
+- On TVs the stock launcher may be removed (tv-utils installs Projectivy first), unless HDMI inputs or system functions
+  depend on it. On other devices keep the launcher.
+- A package sharing its UID with critical ones is high risk.
+- Order the groups from lowest to highest risk, and state dependencies ("if X is removed, keep Y").
+- Use the data: pss_mb (RAM), bg_mah (battery), procs/svcs/fgs, boot, usage_last, perms.
+
+## Output
+1. Device summary and strategy (max 10 lines).
+2. One complete file, `<brand>-<model>-<android version>.sh`, in a single code block.
+3. Counts: total preinstalled, active, commented and the UNKNOWN list. Active plus commented must equal the total.
+4. What to check after running it and which package to restore if something fails.
 EOF
 }
 write_legend() { cat <<'EOF'
-## Leyenda de columnas (packages CSV)
-package · label (nombre visible si se obtuvo; vacío si no) · part (partición: system/priv-app, product/app, vendor/app,
-system_ext/app, apex, data = instalada por usuario; "(upd)" = app de sistema actualizada, se muestra su partición original)
-· state (default|enabled|disabled|disabled_user|disabled_until_used|removed) · uid (<10000 = UID de sistema compartido;
->=10000 app normal) · ver · installer (quién la instaló) · pss_mb (RAM PSS de sus procesos ahora) · bg_mah (consumo estimado
-de batería en la ventana medida, repartido si el UID es compartido) · procs (procesos vivos) · svcs (servicios en ejecución)
-· fgs (de ellos, en primer plano) · boot (1 = recibe BOOT_COMPLETED) · launch (1 = icono lanzable) · usage_last (último uso,
-si el dispositivo lo expone) · signals · perms (permisos sensibles concedidos; BOOTPERM/NET/SAW = permisos solicitados)
-· hint (core = crítico; check = revisar con cuidado; free = candidato razonable).
-Signals: ROLE:x (titular de rol), HOME, IME, ADMIN, A11Y, NLS (listener de notificaciones), OVERLAY (RRO), APEX,
-PERSISTENT, SYSUID:nombre, SHARED:nombre (sharedUserId), DOZEWL (whitelist de ahorro), UPDATED_SYS (app de sistema
-actualizada), USER (instalada por el usuario), DISABLED, STOPPED, RUNNING, UIDSHAREn (n paquetes comparten UID).
+## Column legend (packages CSV)
+package · label (visible name if obtained) · part (partition: system/priv-app, product/app, vendor/app,
+system_ext/app, apex, data = user installed; "(upd)" = updated system app, original partition shown) · state
+(default|enabled|disabled|disabled_user|disabled_until_used|removed) · uid (<10000 = shared system UID) · ver ·
+installer · pss_mb (current PSS RAM) · bg_mah (estimated battery use in the measured window, split if UID is shared) ·
+procs (live processes) · svcs (running services) · fgs (foreground ones) · boot (1 = receives BOOT_COMPLETED) · launch
+(1 = launcher icon) · usage_last · signals · perms (sensitive permissions granted; BOOTPERM/NET/SAW = requested) · hint
+(core = critical; check = review carefully; free = reasonable candidate).
+Signals: ROLE:x, HOME, IME, ADMIN, A11Y, NLS (notification listener), OVERLAY (RRO), APEX, PERSISTENT, SYSUID:name,
+SHARED:name (sharedUserId), DOZEWL (battery whitelist), UPDATED_SYS, USER, DISABLED, STOPPED, RUNNING,
+UIDSHAREn (n packages share the UID).
 EOF
 }
 
@@ -301,7 +323,7 @@ grab() {  # grab NOMBRE TIMEOUT cmd1 [cmd2...]  -> $W/NOMBRE.txt (primera altern
       mv "$f.tmp" "$f"; printf '    %-26s %s KB\n' "$name" "$(( ($(wc -c < "$f") + 1023) / 1024 ))"; return 0
     fi
   done
-  rm -f "$f.tmp"; : > "$f"; DIAG+=("SIN DATOS $name (probado: $*)"); printf '    %-26s (sin datos)\n' "$name"; return 1
+  rm -f "$f.tmp"; : > "$f"; DIAG+=("NO DATA $name (tried: $*)"); printf '    %-26s (sin datos)\n' "$name"; return 1
 }
 gp() { grep -F -m1 "[$1]: [" "$W/getprop.txt" 2>/dev/null | sed -E 's/^\[[^]]*\]: \[(.*)\]$/\1/'; }
 comps() { grep -oE '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' "$1" 2>/dev/null | cut -d/ -f1 | sort -u; }
@@ -344,7 +366,7 @@ cmd_collect() {
     run_to 60 "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.CAR_LAUNCHER"; } > "$W/launchers.txt"
   { run_to 60 "cmd package query-receivers --brief -a android.intent.action.BOOT_COMPLETED"
     run_to 60 "cmd package query-receivers --brief -a android.intent.action.LOCKED_BOOT_COMPLETED"; } > "$W/boot_receivers.txt"
-  grep -Eiq "$ERR_RE" "$W/launchers.txt" && DIAG+=("launchers: query-activities no soportado en esta versión")
+  grep -Eiq "$ERR_RE" "$W/launchers.txt" && DIAG+=("launchers: query-activities not supported on this version")
   grab home_activity 60 "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME" "pm resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
   grab overlays 60 "cmd overlay list"
   grab device_policy 60 "dumpsys device_policy"
@@ -415,7 +437,7 @@ cmd_collect() {
   elif grep -q 'android.hardware.type.automotive' "$W/features.txt"; then ff="automotive"
   elif printf '%s' "$chars" | grep -q tablet; then ff="tablet"
   elif grep -q 'android.hardware.telephony' "$W/features.txt"; then ff="phone"
-  else ff="desconocido ($chars)"; fi
+  else ff="unknown ($chars)"; fi
   mt="$(awk '/^MemTotal:/{print int($2/1024)}' "$W/proc_meminfo.txt")"; ma="$(awk '/^MemAvailable:/{print int($2/1024)}' "$W/proc_meminfo.txt")"
   st="$(awk '/^SwapTotal:/{print int($2/1024)}' "$W/proc_meminfo.txt")"; sf="$(awk '/^SwapFree:/{print int($2/1024)}' "$W/proc_meminfo.txt")"
   SECRETS=("$(gp ro.serialno)" "$(gp ro.boot.serialno)" "$(gp serialno)" "$(gp ro.boot.hardware.serialno)" "$SERIAL")
@@ -425,33 +447,32 @@ cmd_collect() {
 
   {
     write_prompt
-    printf '\n---\n# DATOS DEL DISPOSITIVO\n\n```\n'
+    printf '\n---\n# DEVICE DATA\n\n```\n'
     printf 'form_factor: %s\nmanufacturer: %s\nbrand: %s\nmodel: %s\ndevice: %s\n' "$ff" "$(gp ro.product.manufacturer)" "$(gp ro.product.brand)" "$model" "$(gp ro.product.device)"
     printf 'android: %s (SDK %s)\nsecurity_patch: %s\nbuild_id: %s (%s)\nfingerprint: %s\n' "$(gp ro.build.version.release)" "$(gp ro.build.version.sdk)" "$(gp ro.build.version.security_patch)" "$(gp ro.build.display.id)" "$(gp ro.build.type)" "$(gp ro.build.fingerprint)"
-    printf 'soc/plataforma: %s (hardware %s)\nabi: %s\nlocale: %s\n' "$(gp ro.soc.model)$(gp ro.board.platform)" "$(gp ro.hardware)" "$(gp ro.product.cpu.abilist)" "$(gp persist.sys.locale)$(gp ro.product.locale)"
+    printf 'soc/platform: %s (hardware %s)\nabi: %s\nlocale: %s\n' "$(gp ro.soc.model)$(gp ro.board.platform)" "$(gp ro.hardware)" "$(gp ro.product.cpu.abilist)" "$(gp persist.sys.locale)$(gp ro.product.locale)"
     printf 'ram_mb: %s (disponible %s)  swap_mb: %s (libre %s)\n' "$mt" "$ma" "$st" "$sf"
     printf 'bootloader_locked: %s  verified_boot: %s  debuggable: %s  treble: %s  dynamic_partitions: %s\n' "$(gp ro.boot.flash.locked)$(gp ro.boot.vbmeta.device_state)" "$(gp ro.boot.verifiedbootstate)" "$(gp ro.debuggable)" "$(gp ro.treble.enabled)" "$(gp ro.boot.dynamic_partitions)"
-    printf 'sim_state: %s  operador: %s\n' "$(gp gsm.sim.state)" "$(gp gsm.operator.alpha)"
+    printf 'sim_state: %s  operator: %s\n' "$(gp gsm.sim.state)" "$(gp gsm.operator.alpha)"
     for k in ro.miui.ui.version.name ro.mi.os.version.name ro.build.version.oneui ro.build.version.emui ro.oplus.version.my_product ro.build.version.opporom ro.vivo.os.version ro.build.flyme.version ro.lineage.version; do v="$(gp $k)"; [ -n "$v" ] && printf 'skin %s: %s\n' "$k" "$v"; done
-    printf 'acceso: %s\n' "$(grep -q 'uid=0' "$W/id_root.txt" && echo 'su disponible' || echo 'shell sin root')"
-    printf 'launcher: %s\nteclado(IME): %s\nasistente: %s\npaquetes: %s\n' "$home_p" "$ime_p" "$assist" "$NPK"
+    printf 'access: %s\n' "$(grep -q 'uid=0' "$W/id_root.txt" && echo 'su available' || echo 'shell, no root')"
+    printf 'launcher: %s\nkeyboard(IME): %s\nassistant: %s\npackages: %s\n' "$home_p" "$ime_p" "$assist" "$NPK"
     printf 'roles: %s\n' "$(awk -F'\t' '{r[$1]=r[$1] (r[$1]==""?"":",") $2} END{for(k in r) printf "%s=%s; ", k, r[k]}' "$W/roles.tsv")"
-    printf 'ventana_bateria: %s\nbateria: %s\n' "$tob" "$cap"
-    printf 'almacenamiento: %s\n' "$(grep -E ' /data$| /data | /storage/emulated' "$W/df.txt" | head -2 | tr -s ' ' | tr '\n' '|')"
-    printf '```\n\n## RAM: procesos con más PSS (MB)\n'
+    printf 'battery_window: %s\nbattery: %s\n' "$tob" "$cap"
+    printf 'storage: %s\n' "$(grep -E ' /data$| /data | /storage/emulated' "$W/df.txt" | head -2 | tr -s ' ' | tr '\n' '|')"
+    printf '```\n\n## RAM: top PSS processes (MB)\n'
     sort -t "$TAB" -k2,2nr "$W/pss.tsv" | head -20 | awk -F'\t' '{printf "%s%s=%.0f", (NR>1?", ":""), $1, $2/1024} END{print ""}'
     if [ -s "$W/top.tsv" ]; then
-      printf '\n## Batería: mayores consumos estimados (mAh en la ventana %s; %s)\n' "$tob" "$cap"
+      printf '\n## Battery: top estimated consumers (mAh in window %s; %s)\n' "$tob" "$cap"
       sort -t "$TAB" -k1,1nr "$W/top.tsv" | head -15 | awk -F'\t' '{printf "%s%s=%s", (NR>1?", ":""), $2, $1} END{print ""}'
       G="$(awk -F'\t' '$1=="G"{print $2}' "$W/power.out" | head -12 | tr '\n' '|')"; [ -n "$G" ] && printf 'Global: %s\n' "$G"
     fi
-    printf '\n## Ajustes relevantes (subconjunto filtrado)\n```\n'; head -120 "$W/settings_subset.txt"; printf '```\n'
-    if [ ${#DIAG[@]} -gt 0 ]; then printf '\n## Avisos de recogida (datos que faltan en este dispositivo)\n'; printf -- '- %s\n' "${DIAG[@]}"; fi
+    printf '\n## Relevant settings (filtered subset)\n```\n'; head -120 "$W/settings_subset.txt"; printf '```\n'
+    if [ ${#DIAG[@]} -gt 0 ]; then printf '\n## Collection warnings (data missing on this device)\n'; printf -- '- %s\n' "${DIAG[@]}"; fi
     printf '\n'; write_legend
-    printf '\n# PAQUETES (%s)\nOrden: instalados por usuario, sistema actualizado, sistema; dentro, por RAM descendente.\n```csv\n' "$NPK"
+    printf '\n# PACKAGES (%s)\nOrder: user installed, updated system, system; within each, by RAM descending.\n```csv\n' "$NPK"
     cat "$W/packages.csv"; printf '```\n'
   } > "$out/ai_report.md"
-  write_prompt > "$out/prompt.md"
   cp "$W/packages.csv" "$out/packages.csv"
   { echo "android_dump.sh $VERSION  duración: $((SECONDS-T0)) s"; echo; if [ ${#DIAG[@]} -gt 0 ]; then printf '%s\n' "${DIAG[@]}"; else echo "Sin incidencias."; fi; } > "$out/diag.txt"
 
@@ -468,7 +489,7 @@ cmd_collect() {
     done
     [ "$RAW" = lite ] && awk '/Estimated power use \(mAh\):/{on=1} on{print} on&&/^[ \t]*$/{exit}' "$W/dumpsys_batterystats.txt" > "$out/raw/batterystats_power.txt"
   fi
-  for f in "$out"/ai_report.md "$out"/packages.csv "$out"/prompt.md "$out"/diag.txt; do redact_file "$f" 0; done
+  for f in "$out"/ai_report.md "$out"/packages.csv "$out"/diag.txt; do redact_file "$f" 0; done
   for f in "$out"/raw/*.txt; do [ -f "$f" ] && redact_file "$f" 1; done
   tar czf "$out.tar.gz" "$out"
   command -v zip >/dev/null 2>&1 && zip -qr "$out.zip" "$out"
@@ -486,7 +507,7 @@ label_pass() {
   if [ -z "$aapt" ] && [ -n "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" ]; then
     aapt="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" \( -name aapt2 -o -name aapt2.exe -o -name aapt -o -name aapt.exe \) 2>/dev/null | sort | tail -1)"
   fi
-  [ -z "$aapt" ] && { DIAG+=("--labels: no hay aapt/aapt2; etiquetas omitidas"); log "[!] --labels requiere aapt2 (Android SDK build-tools)."; return; }
+  [ -z "$aapt" ] && { DIAG+=("--labels: aapt/aapt2 not found; labels skipped"); log "[!] --labels requiere aapt2 (Android SDK build-tools)."; return; }
   loc="$(gp persist.sys.locale)"; loc="${loc%%-*}"; [ -z "$loc" ] && loc=en
   log "[*] Extrayendo etiquetas (tarda: se descargan los APK)..."
   while IFS=$'\t' read -r p path _; do

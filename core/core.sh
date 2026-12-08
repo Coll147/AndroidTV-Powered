@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
-# Shared logic for the Android TV debloat scripts.
-# Each device script defines DEVICE_NAME, ANDROID_VERSION and packages(),
-# optionally extra_steps() and notes(), then calls: main
+# Common logic for Android debloat scripts (any device).
+# A device script defines DEVICE_NAME, DEVICE_MODEL, ANDROID_VERSION and packages(),
+# optionally tweaks() and notes(), then calls: main "$@"
 
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APK_DIR="$ROOT_DIR/apks"
-PROJECTIVY_APK="$APK_DIR/proyectivity.apk"
-PROJECTIVY_PKG="com.spocky.projengmenu"
-TVQA_PKG="dev.vodik7.tvquickactions.free"
-TVQA_SVC="$TVQA_PKG/dev.vodik7.tvquickactions.KeyAccessibilityService"
+STATE_DIR="$ROOT_DIR/state"
+STATE_FILE=""
+DRY_RUN=0; REVERT=0
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
-REMOVED=0; DISABLED=0; SKIPPED=0; FAILED=0
-INSTALLED_APKS=0; FAILED_APKS=0
-PACKAGE_LIST=""
+REMOVED=0; DISABLED=0; RESTRICTED=0; SKIPPED=0; FAILED=0
+PACKAGE_LIST=""; DISABLED_LIST=""
+
+PROTECTED=" android com.android.shell com.android.systemui com.android.settings com.android.providers.settings
+ com.android.permissioncontroller com.google.android.permissioncontroller com.android.packageinstaller
+ com.google.android.packageinstaller com.google.android.gms com.google.android.gsf "
 
 # ---- Output -----------------------------------------------------------------
 info()    { echo -e "${BLUE}[INFO]${NC}  $*"; }
@@ -27,216 +28,266 @@ error()   { echo -e "${RED}[ERR]${NC}   $*"; }
 skip()    { echo -e "${CYAN}[SKIP]${NC}  $*"; }
 die()     { error "$*"; exit 1; }
 section() { echo -e "\n${BOLD}${CYAN}=== $* ===${NC}\n"; }
+dry()     { echo -e "${CYAN}[DRY]${NC}   $*"; }
 
 # ---- ADB --------------------------------------------------------------------
 # stdin is closed so adb never eats the user's input.
 dsh() { adb shell "$@" </dev/null 2>&1 | tr -d '\r'; }
 
-refresh_packages() { PACKAGE_LIST="$(dsh pm list packages)"; }
+# Quote a value for the device shell.
+q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
+refresh_packages() {
+    PACKAGE_LIST="$(dsh pm list packages)"
+    DISABLED_LIST="$(dsh pm list packages -d)"
+}
 is_installed() { grep -qxF "package:$1" <<<"$PACKAGE_LIST"; }
+is_disabled()  { grep -qxF "package:$1" <<<"$DISABLED_LIST"; }
 
-# Run a device command; warn (instead of pretending success) if it fails.
+# Save the command that undoes a change that has just been made.
+record() { printf '%s\n' "$*" >>"$STATE_FILE"; }
+
+# Run a device command; warn and return 1 if it fails.
 try() {
     local out
-    if ! out="$(dsh "$@")" || grep -qiE 'exception|failed|denied' <<<"$out"; then
+    if ! out="$(dsh "$@")" || grep -qiE 'exception|failed|denied|error' <<<"$out"; then
         warn "Not applied: $*"
+        return 1
     fi
 }
 
-# ---- Checks -----------------------------------------------------------------
-pre_checks() {
-    command -v adb >/dev/null || die "adb not found in PATH."
-    if ! adb get-state >/dev/null 2>&1; then
-        echo "  1. TV: Settings > About > Build (press 7 times)"
-        echo "  2. Developer options: enable USB / network debugging"
-        echo "  3. PC: adb connect <TV_IP>:5555"
-        die "No single authorized device (with several, export ANDROID_SERIAL)."
-    fi
-
-    local model android answer
-    model="$(dsh getprop ro.product.model)"
-    android="$(dsh getprop ro.build.version.release)"
-    ok "Device: $model (Android $android)"
-    info "This script is for: $DEVICE_NAME (Android $ANDROID_VERSION)"
-    [[ "$android" == "$ANDROID_VERSION" ]] || warn "Android version does not match!"
-
-    read -rp "Continue? [y/N] " answer
-    [[ "$answer" =~ ^[yY]$ ]] || die "Cancelled."
+# ---- Settings and props (reversible) ----------------------------------------
+set_setting() {   # namespace key value
+    local ns="$1" key="$2" value="$3" old
+    old="$(dsh settings get "$ns" "$key")"
+    [[ "$old" == "$value" ]] && return 0
+    if (( DRY_RUN )); then dry "settings $ns/$key: $old -> $value"; return 0; fi
+    try settings put "$ns" "$key" "$(q "$value")" || return 1
+    if [[ "$old" == "null" ]]; then record "settings delete $ns $key"
+    else record "settings put $ns $key $(q "$old")"; fi
 }
 
-# ---- Projectivy download ----------------------------------------------------
-download_projectivy() {
-    if [[ -s "$PROJECTIVY_APK" ]]; then
-        ok "Projectivy APK already in apks/, not downloading."
-        return
-    fi
-    command -v curl >/dev/null || die "curl is required (or copy the APK to $PROJECTIVY_APK)."
-
-    local api="https://api.github.com/repos/spocky/miproja1/releases"
-    local manual="Download it manually and save it as $PROJECTIVY_APK"
-    local json url
-
-    json="$(curl -fsSL "$api")" || die "GitHub API failed (rate limit or no network). $manual"
-    # First APK of the newest release (betas included).
-    url="$(grep -o '"browser_download_url": *"[^"]*\.apk"' <<<"$json" | head -n 1 | cut -d'"' -f4)"
-    [[ -n "$url" ]] || die "No APK found in the releases. $manual"
-
-    info "Downloading $url"
-    # Download to .part so a broken download is never reused.
-    curl -fL -o "$PROJECTIVY_APK.part" "$url" || die "Download failed. $manual"
-    mv "$PROJECTIVY_APK.part" "$PROJECTIVY_APK"
+set_prop() {      # key value
+    local key="$1" value="$2" old
+    old="$(dsh getprop "$key")"
+    [[ "$old" == "$value" ]] && return 0
+    if (( DRY_RUN )); then dry "setprop $key: '$old' -> '$value'"; return 0; fi
+    try setprop "$key" "$(q "$value")" || return 1
+    record "setprop $key $(q "$old")"
 }
 
-# ---- APKs -------------------------------------------------------------------
-install_apks() {
-    local apk
-    for apk in "$APK_DIR"/*.apk; do
-        [[ -e "$apk" ]] || continue
-        info "Installing $(basename "$apk")..."
-        if adb install -r "$apk" </dev/null 2>&1 | grep -q Success; then
-            ok "Installed"
-            INSTALLED_APKS=$((INSTALLED_APKS + 1))
-        else
-            error "Install failed"
-            FAILED_APKS=$((FAILED_APKS + 1))
-        fi
-    done
-}
-
-# ---- Permissions ------------------------------------------------------------
-# Append a component to a ':' separated secure setting without erasing others.
-add_to_secure_list() {
-    local key="$1" value="$2" current
-    current="$(dsh settings get secure "$key")"
-    if [[ -z "$current" || "$current" == "null" ]]; then
-        try settings put secure "$key" "$value"
-    elif [[ ":$current:" != *":$value:"* ]]; then
-        try settings put secure "$key" "$current:$value"
-    fi
-}
-
-# Optional permissions: not every device supports all of them.
-allow_background() {
-    dsh appops set "$1" AUTO_START allow >/dev/null
-    dsh appops set "$1" SYSTEM_ALERT_WINDOW allow >/dev/null
-    dsh dumpsys deviceidle whitelist "+$1" >/dev/null
-}
-
-configure_projectivy() {
-    local perm services="$PROJECTIVY_PKG/$PROJECTIVY_PKG.services"
-    for perm in WRITE_EXTERNAL_STORAGE READ_EXTERNAL_STORAGE READ_PHONE_STATE \
-                READ_TV_LISTINGS PACKAGE_USAGE_STATS; do
-        dsh pm grant "$PROJECTIVY_PKG" "android.permission.$perm" >/dev/null
-    done
-    add_to_secure_list enabled_notification_listeners "$services.notification.NotificationListener"
-    add_to_secure_list enabled_accessibility_services "$services.ProjectivyAccessibilityService"
-    try settings put secure accessibility_enabled 1
-    allow_background "$PROJECTIVY_PKG"
-    ok "Projectivy permissions applied"
-}
-
-configure_tvquickactions() {
-    is_installed "$TVQA_PKG" || return 0
-    add_to_secure_list enabled_accessibility_services "$TVQA_SVC"
-    allow_background "$TVQA_PKG"
-    ok "tvQuickActions permissions applied"
-}
-
-set_launcher() {
-    if dsh cmd package set-home-activity "$PROJECTIVY_PKG/.ui.home.MainActivity" | grep -q Success; then
-        ok "Projectivy set as default launcher"
+# ---- Packages ---------------------------------------------------------------
+# Common checks. Returns 1 if the package must not be touched.
+check_pkg() {
+    if [[ " $(echo $PROTECTED) " == *" $1 "* ]]; then
+        warn "$1 is protected, not touching it"
+    elif ! is_installed "$1"; then
+        skip "$1 (not installed)"
     else
-        warn "Could not set the launcher; select it on the TV after reboot."
+        info "$1 - $2"
+        return 0
     fi
+    SKIPPED=$((SKIPPED + 1))
+    return 1
 }
 
-# ---- Debloat ----------------------------------------------------------------
-# Uninstall for user 0; if that fails, disable. Both are reversible.
-remove_pkg() {
-    local pkg="$1" desc="${2:-}"
-    if ! is_installed "$pkg"; then
-        skip "$pkg (not installed)"
-        SKIPPED=$((SKIPPED + 1))
-        return
-    fi
-
-    info "$pkg - $desc"
-    if dsh pm uninstall --user 0 "$pkg" | grep -q Success; then
-        ok "Uninstalled"
-        REMOVED=$((REMOVED + 1))
-    elif dsh pm disable-user --user 0 "$pkg" | grep -q 'new state: disabled'; then
-        warn "Disabled (uninstall not possible)"
+_disable() {
+    if dsh pm disable-user --user 0 "$1" | grep -q 'new state: disabled'; then
+        record "pm enable $1"
+        ok "Disabled"
         DISABLED=$((DISABLED + 1))
     else
-        error "Could not remove or disable $pkg"
+        error "Could not disable $1"
         FAILED=$((FAILED + 1))
     fi
 }
 
-# ---- Performance ------------------------------------------------------------
+disable_pkg() {
+    check_pkg "$1" "${2:-}" || return 0
+    if is_disabled "$1"; then skip "already disabled"; SKIPPED=$((SKIPPED + 1))
+    elif (( DRY_RUN )); then dry "disable $1"
+    else _disable "$1"; fi
+}
+
+# Uninstall for user 0; if that fails, disable.
+remove_pkg() {
+    check_pkg "$1" "${2:-}" || return 0
+    if (( DRY_RUN )); then dry "uninstall $1"; return 0; fi
+    if dsh pm uninstall --user 0 "$1" | grep -q Success; then
+        record "cmd package install-existing $1"
+        ok "Uninstalled"
+        REMOVED=$((REMOVED + 1))
+    else
+        _disable "$1"
+    fi
+}
+
+# Keep the app but forbid background execution.
+restrict_pkg() {
+    check_pkg "$1" "${2:-}" || return 0
+    if (( DRY_RUN )); then dry "restrict $1"; return 0; fi
+    if try cmd appops set "$1" RUN_ANY_IN_BACKGROUND ignore; then
+        record "cmd appops set $1 RUN_ANY_IN_BACKGROUND default"
+        ok "Restricted"
+        RESTRICTED=$((RESTRICTED + 1))
+    else
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+# ---- Optional tweaks (call from tweaks() in the device script) --------------
 apply_tweaks() {
     local key
 
     info "Animation scales 1x"
     for key in animator_duration_scale window_animation_scale transition_animation_scale; do
-        try settings put global "$key" 1
+        set_setting global "$key" 1
     done
 
     info "SkiaGL renderer"
-    try setprop persist.debug.hwui.renderer skiagl
-    try setprop persist.sys.ui.hw 1
-    try setprop persist.debug.hwui.profile false
+    set_prop persist.debug.hwui.renderer skiagl
+    set_prop persist.sys.ui.hw 1
+    set_prop persist.debug.hwui.profile false
 
     info "Background process limits"
-    try settings put global background_process_limit 4
-    try settings put global activity_manager_constants \
+    set_setting global background_process_limit 4
+    set_setting global activity_manager_constants \
         "max_cached_processes=6,background_settle_time=30000,fgservice_min_shown_time=2000,fgservice_timeout=20000"
 
     info "Disabling Play Protect checks"
-    try settings put global package_verifier_enable 0
-    try settings put global verifier_verify_adb_installs 0
+    set_setting global package_verifier_enable 0
+    set_setting global verifier_verify_adb_installs 0
 
     info "Reducing telemetry and logging"
-    try settings put global captive_portal_detection_enabled 0
-    try settings put global send_action_app_error 0
-    try settings put global dropbox:data_app_crash 0
-    try settings put global dropbox:data_app_anr 0
-    try settings put global device_config_sync_disabled_for_tests persistent
-    try settings put global enable_dump_heap_traces 0
-    try setprop persist.logd.size 64K
-    try setprop persist.sys.strictmode.disable 1
-    try setprop persist.sys.dumpheap false
+    set_setting global captive_portal_detection_enabled 0
+    set_setting global send_action_app_error 0
+    set_setting global dropbox:data_app_crash 0
+    set_setting global dropbox:data_app_anr 0
+    set_setting global device_config_sync_disabled_for_tests persistent
+    set_setting global enable_dump_heap_traces 0
+    set_prop persist.logd.size 64K
+    set_prop persist.sys.strictmode.disable 1
+    set_prop persist.sys.dumpheap false
+}
+
+# ---- Revert -----------------------------------------------------------------
+# Replays the undo log, newest change first.
+revert_from_log() {
+    local cmd out failed=""
+    while IFS= read -r cmd; do
+        info "$cmd"
+        (( DRY_RUN )) && continue
+        if ! out="$(dsh "$cmd")" || grep -qiE 'exception|failed|denied|error' <<<"$out"; then
+            error "Failed: $out"
+            failed="$cmd"$'\n'"$failed"
+        fi
+    done < <(awk '{l[NR]=$0} END{for(i=NR;i>0;i--) print l[i]}' "$STATE_FILE")
+    (( DRY_RUN )) && return
+    mv "$STATE_FILE" "$STATE_FILE.$(date +%Y%m%d_%H%M%S).done"
+    if [[ -n "$failed" ]]; then
+        printf '%s' "$failed" >"$STATE_FILE"
+        warn "Failed commands kept in $STATE_FILE"
+    fi
+}
+
+# Without a log (another PC, deleted file): restore every listed package.
+restore_pkg() {
+    if (( DRY_RUN )); then dry "restore $1"; return 0; fi
+    info "Restoring $1"
+    dsh cmd package install-existing "$1" >/dev/null
+    dsh pm enable "$1" >/dev/null
+    dsh cmd appops set "$1" RUN_ANY_IN_BACKGROUND default >/dev/null
+}
+
+revert() {
+    section "REVERT"
+    if [[ -s "$STATE_FILE" ]]; then
+        revert_from_log
+    else
+        warn "No undo log: restoring all packages in the list (settings are not restored)."
+        remove_pkg()   { restore_pkg "$1"; }
+        disable_pkg()  { restore_pkg "$1"; }
+        restrict_pkg() { restore_pkg "$1"; }
+        packages
+    fi
+}
+
+# ---- Main flow --------------------------------------------------------------
+usage() {
+    echo "Usage: $0 [-s SERIAL] [--dry-run] [--revert]"
+    echo "  -s SERIAL   target device"
+    echo "  --dry-run   show what would change, change nothing"
+    echo "  --revert    undo previous runs"
+}
+
+parse_args() {
+    while (( $# )); do
+        case "$1" in
+            -s) [[ $# -ge 2 ]] || die "-s needs a serial"; export ANDROID_SERIAL="$2"; shift ;;
+            --dry-run) DRY_RUN=1 ;;
+            --revert) REVERT=1 ;;
+            -h|--help) usage; exit 0 ;;
+            *) usage; die "Unknown option: $1" ;;
+        esac
+        shift
+    done
+}
+
+pre_checks() {
+    command -v adb >/dev/null || die "adb not found in PATH."
+    adb get-state >/dev/null 2>&1 </dev/null ||
+        die "No single authorized device (use adb connect <IP>:5555, or -s SERIAL)."
+
+    local model android serial answer
+    model="$(dsh getprop ro.product.model)"
+    android="$(dsh getprop ro.build.version.release)"
+    serial="$(dsh getprop ro.serialno)"
+    ok "Device: $model (Android $android)"
+    info "This script is for: $DEVICE_NAME (Android $ANDROID_VERSION)"
+    [[ -z "${DEVICE_MODEL:-}" || "$model" == "$DEVICE_MODEL" ]] || warn "Model does not match ($DEVICE_MODEL)!"
+    [[ "$android" == "$ANDROID_VERSION" ]] || warn "Android version does not match!"
+
+    mkdir -p "$STATE_DIR"
+    STATE_FILE="$STATE_DIR/$(printf '%s_%s' "$model" "${serial:-unknown}" | tr -c 'A-Za-z0-9_-' '_').undo"
+
+    (( DRY_RUN )) && return
+    read -rp "Continue? [y/N] " answer
+    [[ "$answer" =~ ^[yY]$ ]] || die "Cancelled."
 }
 
 summary() {
     section "SUMMARY"
-    echo "  Uninstalled:    $REMOVED"
-    echo "  Disabled:       $DISABLED"
-    echo "  Skipped:        $SKIPPED"
-    echo "  Failed:         $FAILED"
-    echo "  APKs installed: $INSTALLED_APKS"
-    echo "  APKs failed:    $FAILED_APKS"
+    echo "  Uninstalled: $REMOVED"
+    echo "  Disabled:    $DISABLED"
+    echo "  Restricted:  $RESTRICTED"
+    echo "  Skipped:     $SKIPPED"
+    echo "  Failed:      $FAILED"
 }
 
-# ---- Main flow --------------------------------------------------------------
+finish() {
+    (( DRY_RUN )) && { ok "Dry run: nothing was changed."; return; }
+    local answer
+    read -rp "Reboot now? [y/N] " answer
+    [[ "$answer" =~ ^[yY]$ ]] && adb reboot </dev/null
+    ok "Done."
+}
+
 main() {
+    parse_args "$@"
     section "CHECKS"; pre_checks
-    section "APKS";   mkdir -p "$APK_DIR"; download_projectivy; install_apks
-
-    # Never remove the stock launcher unless the new one is really there.
     refresh_packages
-    is_installed "$PROJECTIVY_PKG" || die "Projectivy is not installed. Nothing was removed."
 
-    section "LAUNCHER";    configure_projectivy; configure_tvquickactions; set_launcher
-    section "PACKAGES";    packages
-    if declare -F extra_steps >/dev/null; then extra_steps; fi
-    section "PERFORMANCE"; apply_tweaks
+    if (( REVERT )); then
+        revert
+        finish
+        return
+    fi
+
+    # Optional hook provided by helper libraries (see tv-utils.sh).
+    if declare -F setup >/dev/null; then setup; fi
+    section "PACKAGES"; packages
+    if declare -F tweaks >/dev/null; then section "TWEAKS"; tweaks; fi
     summary
     if declare -F notes >/dev/null; then section "MANUAL STEPS"; notes; fi
-
-    section "REBOOT"
-    sleep 3
-    adb reboot
-    ok "Done."
+    finish
 }

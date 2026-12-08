@@ -1,1 +1,3 @@
-apks/*
+state/
+android_dump_*
+apks/*.apk
