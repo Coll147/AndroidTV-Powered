@@ -6,13 +6,13 @@ DEVICE_NAME="TCL Smart TV (C06)"
 DEVICE_MODEL="Smart TV"
 ANDROID_VERSION="11"
 
-# APKs to install on this TV: apk_app NAME PACKAGE SOURCE [ASSET_REGEX]
-#   SOURCE: https://.../file.apk | github:owner/repo | local (file already in apks/NAME.apk)
+# APKs to install on this TV (only the ones listed here): apk_app NAME [SOURCE] [ASSET_REGEX]
+#   SOURCE: https://.../file.apk | github:owner/repo | local (default: file already in apks/NAME.apk)
 apps() {
-    apk_app projectivy "$PROJECTIVY_PKG" github:spocky/miproja1
-    # apk_app tvquickactions "$TVQA_PKG" https://example.com/tvquickactions.apk
-    # apk_app shizuku moe.shizuku.privileged.api github:rushiranpise/Shizuku-Next '^shizuku-next\.apk$'
-    # apk_app otra-app com.ejemplo.app github:owner/repo 'arm.*release'
+    apk_app projectivy github:spocky/miproja1
+    # apk_app shizuku github:rushiranpise/Shizuku-Next '^shizuku-next\.apk$'
+    # apk_app tvquickactions https://example.com/tvquickactions.apk
+    # apk_app miapp                      # instala apks/miapp.apk
 }
 
 packages() {

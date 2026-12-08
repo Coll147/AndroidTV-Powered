@@ -4,14 +4,15 @@
 # optionally apps(), tweaks() and notes(), then calls: main "$@"
 #
 # apps() lists the APKs this device needs, one apk_app line each:
-#   apk_app NAME PACKAGE SOURCE [ASSET_REGEX]
+#   apk_app NAME [SOURCE] [ASSET_REGEX]
 # SOURCE can be:
 #   https://host/path/file.apk   direct download link
 #   github:owner/repo            first .apk of the newest GitHub release (betas included)
 #                                ASSET_REGEX (optional, ERE) picks the asset by file name;
 #                                without it, the first .apk that is not a debug build
-#   local                        no download: the file must already be in apks/NAME.apk
-# APKs are cached as apks/NAME.apk. Set GITHUB_TOKEN to avoid GitHub API rate limits.
+#   local (or no SOURCE)         no download: the file must already be in apks/NAME.apk
+# Only apps listed in apps() are installed. APKs are cached as apks/NAME.apk
+# (a cached file is not downloaded again, but it is installed on every run). Set GITHUB_TOKEN to avoid GitHub API rate limits.
 
 set -uo pipefail
 
@@ -149,10 +150,10 @@ restrict_pkg() {
 
 # ---- APK download and install -----------------------------------------------
 # Declare an app from apps() in the device script.
-apk_app() {   # name package source [asset-regex]
-    [[ $# -ge 3 ]] || die "apk_app needs: NAME PACKAGE SOURCE [ASSET_REGEX]"
+apk_app() {   # name [source] [asset-regex]
+    [[ $# -ge 1 ]] || die "apk_app needs: NAME [SOURCE] [ASSET_REGEX]"
     [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "apk_app: invalid name '$1'"
-    APK_LIST+=("$1|$2|$3|${4:-}")
+    APK_LIST+=("$1|${2:-local}|${3:-}")
 }
 
 # Print the download URL for a source. Returns 1 if it cannot be resolved.
@@ -211,16 +212,12 @@ install_apps() {
     declare -F apps >/dev/null || return 0
     APK_LIST=()
     apps
-    local entry name pkg src pattern file
+    local entry name src pattern file
     mkdir -p "$APK_DIR"
     for entry in ${APK_LIST[@]+"${APK_LIST[@]}"}; do
-        IFS='|' read -r name pkg src pattern <<<"$entry"
-        if is_installed "$pkg" && (( ! REFRESH_APKS )); then
-            skip "$name ($pkg) already installed"
-            continue
-        fi
+        IFS='|' read -r name src pattern <<<"$entry"
         if (( DRY_RUN )); then dry "install $name from $src"; continue; fi
-        info "$name ($pkg) <- $src"
+        info "$name <- $src"
         file="$APK_DIR/$name.apk"
         if ! fetch_apk "$name" "$src" "$pattern"; then
             FAILED=$((FAILED + 1)); continue
@@ -318,7 +315,7 @@ usage() {
     echo "  -s SERIAL   target device"
     echo "  --dry-run   show what would change, change nothing"
     echo "  --revert    undo previous runs"
-    echo "  --refresh-apks  download and reinstall the APKs even if cached/installed"
+    echo "  --refresh-apks  download the APKs again even if cached"
 }
 
 parse_args() {
