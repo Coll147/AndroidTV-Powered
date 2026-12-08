@@ -102,6 +102,14 @@ DEVICE_NAME="<brand and name>"
 DEVICE_MODEL="<model, exactly as in the report>"
 ANDROID_VERSION="<android, number only>"
 
+# APKs to install on this TV: apk_app NAME PACKAGE SOURCE [ASSET_REGEX]
+#   SOURCE: https://.../file.apk | github:owner/repo | local (file already in apks/NAME.apk)
+apps() {
+    apk_app projectivy "$PROJECTIVY_PKG" github:spocky/miproja1
+    # apk_app tvquickactions "$TVQA_PKG" https://example.com/tvquickactions.apk
+    # apk_app otra-app com.ejemplo.app github:owner/repo 'arm.*release'
+}
+
 packages() {
     # ===== 1. Telemetry and ads  (removed) =====
     remove_pkg "com.example.ads"        "Vendor ads - home screen recommendations"

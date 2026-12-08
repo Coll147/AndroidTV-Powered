@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
 # Common logic for Android debloat scripts (any device).
 # A device script defines DEVICE_NAME, DEVICE_MODEL, ANDROID_VERSION and packages(),
-# optionally tweaks() and notes(), then calls: main "$@"
+# optionally apps(), tweaks() and notes(), then calls: main "$@"
+#
+# apps() lists the APKs this device needs, one apk_app line each:
+#   apk_app NAME PACKAGE SOURCE [ASSET_REGEX]
+# SOURCE can be:
+#   https://host/path/file.apk   direct download link
+#   github:owner/repo            first .apk of the newest GitHub release (betas included)
+#                                ASSET_REGEX (optional, ERE) picks the asset by file name
+#   local                        no download: the file must already be in apks/NAME.apk
+# APKs are cached as apks/NAME.apk. Set GITHUB_TOKEN to avoid GitHub API rate limits.
 
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE_DIR="$ROOT_DIR/state"
 STATE_FILE=""
-DRY_RUN=0; REVERT=0
+DRY_RUN=0; REVERT=0; REFRESH_APKS=0
+APK_DIR="$ROOT_DIR/apks"
+APK_LIST=()
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
@@ -135,6 +146,92 @@ restrict_pkg() {
     fi
 }
 
+# ---- APK download and install -----------------------------------------------
+# Declare an app from apps() in the device script.
+apk_app() {   # name package source [asset-regex]
+    [[ $# -ge 3 ]] || die "apk_app needs: NAME PACKAGE SOURCE [ASSET_REGEX]"
+    [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "apk_app: invalid name '$1'"
+    APK_LIST+=("$1|$2|$3|${4:-}")
+}
+
+# Print the download URL for a source. Returns 1 if it cannot be resolved.
+resolve_apk_url() {   # source [asset-regex]
+    local src="$1" pattern="${2:-.}" repo json url
+    local auth=()
+    case "$src" in
+        http://*|https://*)
+            printf '%s\n' "$src" ;;
+        github:*)
+            repo="${src#github:}"
+            [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { error "Bad GitHub repo: $repo" >&2; return 1; }
+            [[ -n "${GITHUB_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+            json="$(curl -fsSL ${auth[@]+"${auth[@]}"} \
+                "https://api.github.com/repos/$repo/releases?per_page=30")" ||
+                { error "GitHub API failed for $repo (rate limit or no network)" >&2; return 1; }
+            # Releases come newest first; take the first .apk asset whose name matches.
+            while IFS= read -r url; do
+                [[ "${url##*/}" =~ $pattern ]] && { printf '%s\n' "$url"; return 0; }
+            done < <(grep -o '"browser_download_url": *"[^"]*\.apk"' <<<"$json" | cut -d'"' -f4)
+            error "No .apk matching '$pattern' in the releases of $repo" >&2
+            return 1 ;;
+        *)
+            error "Unknown source '$src' (use https://..., github:owner/repo or local)" >&2
+            return 1 ;;
+    esac
+}
+
+# Make sure apks/NAME.apk exists, downloading it if needed.
+fetch_apk() {   # name source [asset-regex]
+    local name="$1" src="$2" pattern="${3:-}" file="$APK_DIR/$1.apk" url
+    if [[ -s "$file" ]] && (( ! REFRESH_APKS )); then
+        ok "$name.apk already in apks/, not downloading."
+        return 0
+    fi
+    if [[ "$src" == local ]]; then
+        [[ -s "$file" ]] || { error "Put the APK at $file"; return 1; }
+        return 0
+    fi
+    command -v curl >/dev/null || { error "curl is required (or copy the APK to $file)."; return 1; }
+    url="$(resolve_apk_url "$src" "$pattern")" || return 1
+    info "Downloading $url"
+    # Download to .part so a broken download is never reused.
+    if ! curl -fL --retry 2 -o "$file.part" "$url"; then
+        rm -f "$file.part"
+        error "Download failed. Download it manually and save it as $file"
+        return 1
+    fi
+    mv "$file.part" "$file"
+}
+
+# Download (if needed) and install every app declared in apps().
+install_apps() {
+    declare -F apps >/dev/null || return 0
+    APK_LIST=()
+    apps
+    local entry name pkg src pattern file
+    mkdir -p "$APK_DIR"
+    for entry in ${APK_LIST[@]+"${APK_LIST[@]}"}; do
+        IFS='|' read -r name pkg src pattern <<<"$entry"
+        if is_installed "$pkg" && (( ! REFRESH_APKS )); then
+            skip "$name ($pkg) already installed"
+            continue
+        fi
+        if (( DRY_RUN )); then dry "install $name from $src"; continue; fi
+        info "$name ($pkg) <- $src"
+        file="$APK_DIR/$name.apk"
+        if ! fetch_apk "$name" "$src" "$pattern"; then
+            FAILED=$((FAILED + 1)); continue
+        fi
+        if adb install -r "$file" </dev/null 2>&1 | grep -q Success; then
+            ok "Installed $name"
+        else
+            error "Install failed: $name"
+            FAILED=$((FAILED + 1))
+        fi
+    done
+    (( DRY_RUN )) || refresh_packages
+}
+
 # ---- Optional tweaks (call from tweaks() in the device script) --------------
 apply_tweaks() {
     local key
@@ -214,10 +311,11 @@ revert() {
 
 # ---- Main flow --------------------------------------------------------------
 usage() {
-    echo "Usage: $0 [-s SERIAL] [--dry-run] [--revert]"
+    echo "Usage: $0 [-s SERIAL] [--dry-run] [--revert] [--refresh-apks]"
     echo "  -s SERIAL   target device"
     echo "  --dry-run   show what would change, change nothing"
     echo "  --revert    undo previous runs"
+    echo "  --refresh-apks  download and reinstall the APKs even if cached/installed"
 }
 
 parse_args() {
@@ -226,6 +324,7 @@ parse_args() {
             -s) [[ $# -ge 2 ]] || die "-s needs a serial"; export ANDROID_SERIAL="$2"; shift ;;
             --dry-run) DRY_RUN=1 ;;
             --revert) REVERT=1 ;;
+            --refresh-apks) REFRESH_APKS=1 ;;
             -h|--help) usage; exit 0 ;;
             *) usage; die "Unknown option: $1" ;;
         esac

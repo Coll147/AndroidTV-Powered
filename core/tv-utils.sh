@@ -1,47 +1,11 @@
 #!/usr/bin/env bash
-# Android TV helpers: APK install, Projectivy Launcher and tvQuickActions (key mapper).
+# Android TV helpers: Projectivy Launcher and tvQuickActions (key mapper) configuration.
+# The APKs themselves are declared in apps() of each device script (see core.sh).
 # Source it after core.sh. It defines setup(), which main() runs before packages().
 
-APK_DIR="$ROOT_DIR/apks"
-PROJECTIVY_APK="$APK_DIR/proyectivity.apk"
 PROJECTIVY_PKG="com.spocky.projengmenu"
 TVQA_PKG="dev.vodik7.tvquickactions.free"
 TVQA_SVC="$TVQA_PKG/dev.vodik7.tvquickactions.KeyAccessibilityService"
-
-download_projectivy() {
-    if [[ -s "$PROJECTIVY_APK" ]]; then
-        ok "Projectivy APK already in apks/, not downloading."
-        return
-    fi
-    command -v curl >/dev/null || die "curl is required (or copy the APK to $PROJECTIVY_APK)."
-
-    local api="https://api.github.com/repos/spocky/miproja1/releases"
-    local manual="Download it manually and save it as $PROJECTIVY_APK"
-    local json url
-
-    json="$(curl -fsSL "$api")" || die "GitHub API failed (rate limit or no network). $manual"
-    # First APK of the newest release (betas included).
-    url="$(grep -o '"browser_download_url": *"[^"]*\.apk"' <<<"$json" | head -n 1 | cut -d'"' -f4)"
-    [[ -n "$url" ]] || die "No APK found in the releases. $manual"
-
-    info "Downloading $url"
-    # Download to .part so a broken download is never reused.
-    curl -fL -o "$PROJECTIVY_APK.part" "$url" || die "Download failed. $manual"
-    mv "$PROJECTIVY_APK.part" "$PROJECTIVY_APK"
-}
-
-install_apks() {
-    local apk
-    for apk in "$APK_DIR"/*.apk; do
-        [[ -e "$apk" ]] || continue
-        info "Installing $(basename "$apk")..."
-        if adb install -r "$apk" </dev/null 2>&1 | grep -q Success; then
-            ok "Installed"
-        else
-            error "Install failed"
-        fi
-    done
-}
 
 # Append a component to a ':' separated secure setting without erasing others.
 add_to_secure_list() {
@@ -96,16 +60,13 @@ set_launcher() {
 
 setup() {
     section "TV SETUP"
+    install_apps
     if (( DRY_RUN )); then
-        dry "install APKs from apks/, configure Projectivy and set it as launcher"
+        dry "configure Projectivy and set it as launcher"
         return
     fi
-    mkdir -p "$APK_DIR"
-    download_projectivy
-    install_apks
     # Never remove the stock launcher unless the new one is really there.
-    refresh_packages
-    is_installed "$PROJECTIVY_PKG" || die "Projectivy is not installed. Nothing was removed."
+    is_installed "$PROJECTIVY_PKG" || die "Projectivy is not installed (add it to apps()). Nothing was removed."
     configure_projectivy
     configure_tvquickactions
     set_launcher
