@@ -107,6 +107,7 @@ ANDROID_VERSION="<android, number only>"
 apps() {
     apk_app projectivy "$PROJECTIVY_PKG" github:spocky/miproja1
     # apk_app tvquickactions "$TVQA_PKG" https://example.com/tvquickactions.apk
+    # apk_app shizuku moe.shizuku.privileged.api github:rushiranpise/Shizuku-Next '^shizuku-next\.apk$'
     # apk_app otra-app com.ejemplo.app github:owner/repo 'arm.*release'
 }
 

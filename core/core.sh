@@ -8,7 +8,8 @@
 # SOURCE can be:
 #   https://host/path/file.apk   direct download link
 #   github:owner/repo            first .apk of the newest GitHub release (betas included)
-#                                ASSET_REGEX (optional, ERE) picks the asset by file name
+#                                ASSET_REGEX (optional, ERE) picks the asset by file name;
+#                                without it, the first .apk that is not a debug build
 #   local                        no download: the file must already be in apks/NAME.apk
 # APKs are cached as apks/NAME.apk. Set GITHUB_TOKEN to avoid GitHub API rate limits.
 
@@ -170,6 +171,8 @@ resolve_apk_url() {   # source [asset-regex]
                 { error "GitHub API failed for $repo (rate limit or no network)" >&2; return 1; }
             # Releases come newest first; take the first .apk asset whose name matches.
             while IFS= read -r url; do
+                # Without an explicit regex, skip debug builds.
+                [[ -z "${2:-}" && "${url##*/}" =~ [Dd]ebug ]] && continue
                 [[ "${url##*/}" =~ $pattern ]] && { printf '%s\n' "$url"; return 0; }
             done < <(grep -o '"browser_download_url": *"[^"]*\.apk"' <<<"$json" | cut -d'"' -f4)
             error "No .apk matching '$pattern' in the releases of $repo" >&2
