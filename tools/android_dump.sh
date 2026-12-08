@@ -66,7 +66,7 @@ breaking it. Access is ADB without root. The script plugs into an existing proje
 `core/`, so you only write the device file.
 
 ## Golden rule: aggressive by default
-The goal is a MINIMAL device. Mark for removal (active `remove_pkg`/`disable_pkg` line) EVERY preinstalled package that
+The goal is a MINIMAL device. Mark for removal (active `remove_pkg` line) EVERY preinstalled package that
 is not essential. "Essential" means required to keep the minimum functionality of the device: boot and system
 framework, system UI, settings, launcher/home, permissions and package installer, Google Play Services/GSF/Play Store/
 WebView, keyboard, networking (Wi-Fi, Ethernet, network stack), Bluetooth, remote control and input, HDMI/CEC/tuner/TV
@@ -85,12 +85,11 @@ stays unanswered, apply the golden rule (remove) unless it is a risk of breaking
 
 ## Project API
 - `remove_pkg PKG "desc"`: uninstall for user 0, disables if that fails.
-- `disable_pkg PKG "desc"`: disable only. Prefer it when in doubt about side effects.
 - `restrict_pkg PKG "desc"`: keep the app, forbid background execution.
 - `set_setting NAMESPACE KEY VALUE`, `set_prop KEY VALUE`: reversible changes, only inside tweaks().
 - `apply_tweaks`: generic performance/telemetry tweaks. It also disables Play Protect checks: ask before using it.
 - `main "$@"`: handles -s, --dry-run, --revert, checks, undo log and reboot. Do not reimplement any of this.
-- `core/tv-utils.sh` (Android TV only): installs and sets Projectivy Launcher and configures tvQuickActions.
+- `core/tv-utils.sh` (Android TV only): grants permissions to Projectivy Launcher and tvQuickActions and sets Projectivy as launcher. Its APKs are listed in `apps()`.
 
 ## Template
 ```bash
@@ -102,13 +101,12 @@ DEVICE_NAME="<brand and name>"
 DEVICE_MODEL="<model, exactly as in the report>"
 ANDROID_VERSION="<android, number only>"
 
-# APKs to install on this TV: apk_app NAME PACKAGE SOURCE [ASSET_REGEX]
-#   SOURCE: https://.../file.apk | github:owner/repo | local (file already in apks/NAME.apk)
+# APKs to install on this TV (only the ones listed here): apk_app NAME [SOURCE] [ASSET_REGEX]
+#   SOURCE: https://.../file.apk | github:owner/repo | local (default: file already in apks/NAME.apk)
 apps() {
-    apk_app projectivy "$PROJECTIVY_PKG" github:spocky/miproja1
-    # apk_app tvquickactions "$TVQA_PKG" https://example.com/tvquickactions.apk
-    # apk_app shizuku moe.shizuku.privileged.api github:rushiranpise/Shizuku-Next '^shizuku-next\.apk$'
-    # apk_app otra-app com.ejemplo.app github:owner/repo 'arm.*release'
+    apk_app projectivy github:spocky/miproja1
+    # apk_app shizuku github:rushiranpise/Shizuku-Next '^shizuku-next\.apk$'
+    # apk_app miapp                      # installs apks/miapp.apk
 }
 
 packages() {

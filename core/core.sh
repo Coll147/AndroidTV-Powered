@@ -27,7 +27,7 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 
 REMOVED=0; DISABLED=0; RESTRICTED=0; SKIPPED=0; FAILED=0
-PACKAGE_LIST=""; DISABLED_LIST=""
+PACKAGE_LIST=""
 
 PROTECTED=" android com.android.shell com.android.systemui com.android.settings com.android.providers.settings
  com.android.permissioncontroller com.google.android.permissioncontroller com.android.packageinstaller
@@ -52,10 +52,8 @@ q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
 refresh_packages() {
     PACKAGE_LIST="$(dsh pm list packages)"
-    DISABLED_LIST="$(dsh pm list packages -d)"
 }
 is_installed() { grep -qxF "package:$1" <<<"$PACKAGE_LIST"; }
-is_disabled()  { grep -qxF "package:$1" <<<"$DISABLED_LIST"; }
 
 # Save the command that undoes a change that has just been made.
 record() { printf '%s\n' "$*" >>"$STATE_FILE"; }
@@ -115,14 +113,7 @@ _disable() {
     fi
 }
 
-disable_pkg() {
-    check_pkg "$1" "${2:-}" || return 0
-    if is_disabled "$1"; then skip "already disabled"; SKIPPED=$((SKIPPED + 1))
-    elif (( DRY_RUN )); then dry "disable $1"
-    else _disable "$1"; fi
-}
-
-# Uninstall for user 0; if that fails, disable.
+# Try to uninstall for user 0; if that is not possible, disable the package.
 remove_pkg() {
     check_pkg "$1" "${2:-}" || return 0
     if (( DRY_RUN )); then dry "uninstall $1"; return 0; fi
@@ -303,7 +294,6 @@ revert() {
     else
         warn "No undo log: restoring all packages in the list (settings are not restored)."
         remove_pkg()   { restore_pkg "$1"; }
-        disable_pkg()  { restore_pkg "$1"; }
         restrict_pkg() { restore_pkg "$1"; }
         packages
     fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Android TV helpers: Projectivy Launcher and tvQuickActions (key mapper) configuration.
+# Android TV helpers: permissions for Projectivy Launcher and tvQuickActions, default launcher.
 # The APKs themselves are declared in apps() of each device script (see core.sh).
 # Source it after core.sh. It defines setup(), which main() runs before packages().
 
@@ -7,41 +7,41 @@ PROJECTIVY_PKG="com.spocky.projengmenu"
 TVQA_PKG="dev.vodik7.tvquickactions.free"
 TVQA_SVC="$TVQA_PKG/dev.vodik7.tvquickactions.KeyAccessibilityService"
 
-# Append a component to a ':' separated secure setting without erasing others.
-add_to_secure_list() {
-    local key="$1" value="$2" current
-    current="$(dsh settings get secure "$key")"
-    if [[ -z "$current" || "$current" == "null" ]]; then
-        set_setting secure "$key" "$value"
-    elif [[ ":$current:" != *":$value:"* ]]; then
-        set_setting secure "$key" "$current:$value"
-    fi
-}
-
-# Optional permissions: not every device supports all of them.
-allow_background() {
-    dsh appops set "$1" AUTO_START allow >/dev/null
-    dsh appops set "$1" SYSTEM_ALERT_WINDOW allow >/dev/null
-    dsh dumpsys deviceidle whitelist "+$1" >/dev/null
-}
-
 configure_projectivy() {
-    local perm services="$PROJECTIVY_PKG/$PROJECTIVY_PKG.services"
+    local p="$PROJECTIVY_PKG"
+    local listener="$p/$p.services.notification.NotificationListener"
+    local perm
+
     for perm in WRITE_EXTERNAL_STORAGE READ_EXTERNAL_STORAGE READ_PHONE_STATE \
                 READ_TV_LISTINGS PACKAGE_USAGE_STATS; do
-        dsh pm grant "$PROJECTIVY_PKG" "android.permission.$perm" >/dev/null
+        dsh pm grant "$p" "android.permission.$perm" >/dev/null
     done
-    add_to_secure_list enabled_notification_listeners "$services.notification.NotificationListener"
-    add_to_secure_list enabled_accessibility_services "$services.ProjectivyAccessibilityService"
+
+    dsh cmd notification allow_listener "$listener" >/dev/null
+    record "cmd notification disallow_listener $listener"
+
+    # Replaces the whole list; revert restores the previous value.
+    set_setting secure enabled_accessibility_services "$p/$p.services.ProjectivyAccessibilityService"
     set_setting secure accessibility_enabled 1
-    allow_background "$PROJECTIVY_PKG"
+
+    dsh appops set "$p" AUTO_START allow >/dev/null
+    dsh appops set "$p" SYSTEM_ALERT_WINDOW allow >/dev/null
+    dsh dumpsys deviceidle whitelist "+$p" >/dev/null
     ok "Projectivy permissions applied"
 }
 
 configure_tvquickactions() {
-    is_installed "$TVQA_PKG" || return 0
-    add_to_secure_list enabled_accessibility_services "$TVQA_SVC"
-    allow_background "$TVQA_PKG"
+    local p="$TVQA_PKG" current
+    is_installed "$p" || return 0
+
+    # Add the service to the list Projectivy just set (only if it is not there already).
+    current="$(dsh settings get secure enabled_accessibility_services)"
+    [[ "$current" == *"$TVQA_SVC"* ]] ||
+        set_setting secure enabled_accessibility_services "$current:$TVQA_SVC"
+
+    dsh appops set "$p" AUTO_START allow >/dev/null
+    dsh appops set "$p" SYSTEM_ALERT_WINDOW allow >/dev/null
+    dsh dumpsys deviceidle whitelist "+$p" >/dev/null
     ok "tvQuickActions permissions applied"
 }
 

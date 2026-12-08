@@ -3,10 +3,10 @@
 ADB scripts (no root) to debloat and optimize Android devices, with revert support.
 
 ## Layout
-- `core/core.sh`: common logic for any device (remove, disable, restrict, tweaks, revert)
-- `core/tv-utils.sh`: Android TV extras (APKs, Projectivy Launcher, tvQuickActions)
+- `core/core.sh`: common logic for any device (remove, restrict, tweaks, revert, APK install)
+- `core/tv-utils.sh`: Android TV extras (Projectivy Launcher, tvQuickActions permissions)
 - `devices/`: one script per device with its package list
-- `apks/`: APKs installed by `tv-utils.sh`
+- `apks/`: APKs downloaded/installed from `apps()` of the device script
 - `tools/android_dump.sh`: read-only device report
 - `state/`: undo logs, created on first run
 
@@ -25,8 +25,7 @@ Use `-s SERIAL` with several devices. Needs bash and adb (plus curl for TVs).
 
 ## Revert
 `--revert` replays the undo log in `state/`: packages, settings, props and previous launcher.
-Without a log it only restores the listed packages (including any that were already
-disabled before). Data of uninstalled apps, installed APKs and permissions granted
+Without a log it only restores the listed packages. Data of uninstalled apps, installed APKs and permissions granted
 to TV apps are not reverted.
 
 ## Warnings
