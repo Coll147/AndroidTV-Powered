@@ -11,7 +11,7 @@ ANDROID_VERSION="11"
 apps() {
     apk_app projectivy github:spocky/miproja1
     apk_app shizuku github:rushiranpise/Shizuku-Next '^shizuku-next\.apk$'
-    apk_app tvQuickActionsPro3.7.0Mod
+    apk_app tvQuickActionsPro3.7.0
     apk_app art-compiler github:knives69/art-auto-optimizer
     apk_app bluetooth-controler github:saihgupr/AndroidTVBluetooth
     apk_app smarttube github:yuliskov/SmartTube '^[Ss]mart[Tt]ube.*armeabi.*\.apk$'
