@@ -38,7 +38,7 @@ packages() {
     #   Role holder ASSISTANT. Removing it leaves no assistant; long-press on button does nothing.
     #   Removing TTS also disables voice dictation (it is the speech recognition service).
     # remove_pkg "com.google.android.wearable.assistant"   "Google Assistant for Wear (42 MB RAM, 7.7 mAh in window, MIC/LOC/SMS perms)"
-    remove_pkg "com.google.android.tts"                  "Google Text-to-speech + speech recognition service (65 MB RAM)"
+    # remove_pkg "com.google.android.tts"                  "Google Text-to-speech + speech recognition service (65 MB RAM) --> breaks settings"
 
     # ===== 6. Backup and shared-UID extras  (removed) =====
     #   These share a UID with critical packages: removing only the package for user 0 is safe, the UID stays.
