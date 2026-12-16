@@ -19,7 +19,8 @@ set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE_DIR="$ROOT_DIR/state"
 STATE_FILE=""
-DRY_RUN=0; REVERT=0; REFRESH_APKS=0
+DRY_RUN=0; REVERT=0; REFRESH_APKS=0; TEST_MODE=0
+LAST_UNDO=""; LAST_KIND=""   # last change made (for 'u' in --test)
 APK_DIR="$ROOT_DIR/apks"
 APK_LIST=()
 
@@ -56,7 +57,45 @@ refresh_packages() {
 is_installed() { grep -qxF "package:$1" <<<"$PACKAGE_LIST"; }
 
 # Save the command that undoes a change that has just been made.
-record() { printf '%s\n' "$*" >>"$STATE_FILE"; }
+record() { printf '%s\n' "$*" >>"$STATE_FILE"; LAST_UNDO="$*"; LAST_KIND=""; }
+
+# ---- Step-by-step test mode (--test) ----------------------------------------
+# Undo the last change made in this run (its undo line is the last one in the log).
+undo_last() {
+    if [[ -z "$LAST_UNDO" ]]; then warn "Nothing to undo yet."; return; fi
+    local out tmp
+    info "Undo: $LAST_UNDO"
+    if ! out="$(dsh "$LAST_UNDO")" || grep -qiE 'exception|failed|denied|error' <<<"$out"; then
+        error "Could not undo: $out"
+        return
+    fi
+    tmp="$(mktemp)"; sed '$d' "$STATE_FILE" >"$tmp" && cat "$tmp" >"$STATE_FILE"; rm -f "$tmp"
+    case "$LAST_KIND" in
+        removed)    REMOVED=$((REMOVED - 1)) ;;
+        disabled)   DISABLED=$((DISABLED - 1)) ;;
+        restricted) RESTRICTED=$((RESTRICTED - 1)) ;;
+    esac
+    ok "Undone"
+    LAST_UNDO=""; LAST_KIND=""
+}
+
+# Ask before each change when --test is on. Returns 1 if the user skips it.
+confirm_step() {   # description
+    (( TEST_MODE && ! DRY_RUN )) || return 0
+    local ans
+    while true; do
+        echo -e "${BOLD}[TEST]${NC}  $1"
+        read -rp "        Enter=apply  s=skip  u=undo last${LAST_UNDO:+ ($LAST_UNDO)}  q=quit: " ans || ans=q
+        case "$ans" in
+            "")  return 0 ;;
+            s|S) return 1 ;;
+            u|U) undo_last ;;
+            q|Q) warn "Stopped by user. Changes already made stay (use --revert to undo them)."
+                 summary; finish; exit 0 ;;
+            *)   echo "        Press Enter, s, u or q." ;;
+        esac
+    done
+}
 
 # Run a device command; warn and return 1 if it fails.
 try() {
@@ -73,6 +112,7 @@ set_setting() {   # namespace key value
     old="$(dsh settings get "$ns" "$key")"
     [[ "$old" == "$value" ]] && return 0
     if (( DRY_RUN )); then dry "settings $ns/$key: $old -> $value"; return 0; fi
+    confirm_step "settings $ns/$key: $old -> $value" || return 0
     try settings put "$ns" "$key" "$(q "$value")" || return 1
     if [[ "$old" == "null" ]]; then record "settings delete $ns $key"
     else record "settings put $ns $key $(q "$old")"; fi
@@ -83,12 +123,14 @@ set_prop() {      # key value
     old="$(dsh getprop "$key")"
     [[ "$old" == "$value" ]] && return 0
     if (( DRY_RUN )); then dry "setprop $key: '$old' -> '$value'"; return 0; fi
+    confirm_step "setprop $key: '$old' -> '$value'" || return 0
     try setprop "$key" "$(q "$value")" || return 1
     record "setprop $key $(q "$old")"
 }
 
 # ---- Packages ---------------------------------------------------------------
 # Common checks. Returns 1 if the package must not be touched.
+# Third argument (action) is only used by --test to ask before the change.
 check_pkg() {
     if [[ " $(echo $PROTECTED) " == *" $1 "* ]]; then
         warn "$1 is protected, not touching it"
@@ -96,7 +138,8 @@ check_pkg() {
         skip "$1 (not installed)"
     else
         info "$1 - $2"
-        return 0
+        confirm_step "${3:-change} $1" && return 0
+        skip "$1 (skipped by user)"
     fi
     SKIPPED=$((SKIPPED + 1))
     return 1
@@ -104,7 +147,7 @@ check_pkg() {
 
 _disable() {
     if dsh pm disable-user --user 0 "$1" | grep -q 'new state: disabled'; then
-        record "pm enable $1"
+        record "pm enable $1"; LAST_KIND=disabled
         ok "Disabled"
         DISABLED=$((DISABLED + 1))
     else
@@ -115,10 +158,10 @@ _disable() {
 
 # Try to uninstall for user 0; if that is not possible, disable the package.
 remove_pkg() {
-    check_pkg "$1" "${2:-}" || return 0
+    check_pkg "$1" "${2:-}" uninstall || return 0
     if (( DRY_RUN )); then dry "uninstall $1"; return 0; fi
     if dsh pm uninstall --user 0 "$1" | grep -q Success; then
-        record "cmd package install-existing $1"
+        record "cmd package install-existing $1"; LAST_KIND=removed
         ok "Uninstalled"
         REMOVED=$((REMOVED + 1))
     else
@@ -128,10 +171,10 @@ remove_pkg() {
 
 # Keep the app but forbid background execution.
 restrict_pkg() {
-    check_pkg "$1" "${2:-}" || return 0
+    check_pkg "$1" "${2:-}" restrict || return 0
     if (( DRY_RUN )); then dry "restrict $1"; return 0; fi
     if try cmd appops set "$1" RUN_ANY_IN_BACKGROUND ignore; then
-        record "cmd appops set $1 RUN_ANY_IN_BACKGROUND default"
+        record "cmd appops set $1 RUN_ANY_IN_BACKGROUND default"; LAST_KIND=restricted
         ok "Restricted"
         RESTRICTED=$((RESTRICTED + 1))
     else
@@ -208,6 +251,7 @@ install_apps() {
     for entry in ${APK_LIST[@]+"${APK_LIST[@]}"}; do
         IFS='|' read -r name src pattern <<<"$entry"
         if (( DRY_RUN )); then dry "install $name from $src"; continue; fi
+        confirm_step "install $name from $src" || continue
         info "$name <- $src"
         file="$APK_DIR/$name.apk"
         if ! fetch_apk "$name" "$src" "$pattern"; then
@@ -301,8 +345,9 @@ revert() {
 
 # ---- Main flow --------------------------------------------------------------
 usage() {
-    echo "Usage: $0 [-s SERIAL] [--dry-run] [--revert] [--refresh-apks]"
+    echo "Usage: $0 [-s SERIAL] [--dry-run] [--test] [--revert] [--refresh-apks]"
     echo "  -s SERIAL   target device"
+    echo "  --test      step by step: confirm each change (Enter=apply, s=skip, u=undo last, q=quit)"
     echo "  --dry-run   show what would change, change nothing"
     echo "  --revert    undo previous runs"
     echo "  --refresh-apks  download the APKs again even if cached"
@@ -313,6 +358,7 @@ parse_args() {
         case "$1" in
             -s) [[ $# -ge 2 ]] || die "-s needs a serial"; export ANDROID_SERIAL="$2"; shift ;;
             --dry-run) DRY_RUN=1 ;;
+            --test) TEST_MODE=1 ;;
             --revert) REVERT=1 ;;
             --refresh-apks) REFRESH_APKS=1 ;;
             -h|--help) usage; exit 0 ;;
