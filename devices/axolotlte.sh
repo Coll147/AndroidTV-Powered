@@ -190,7 +190,7 @@ notes() {
     echo "- Restore a package: adb shell cmd package install-existing <package>"
     echo "- If voice dictation or the button long-press fails: restore com.google.android.tts and com.google.android.wearable.assistant."
     echo "- Do NOT remove com.xiaomi.wirelessadb: it is what keeps ADB over Wi-Fi available."
-    echo "- Alarms: com.google.android.deskclock and com.xiaomi.worldclock were kept on purpose; uncomment them to remove."
+    echo "- Alarms: com.google.android.deskclock wes kept on purpose; uncomment them to remove."
 }
 
 main "$@"
