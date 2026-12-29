@@ -14,7 +14,7 @@ ANDROID_VERSION="14"
 packages() {
     # ===== 1. Google extras and media  (removed) =====
     remove_pkg "com.google.android.apps.youtube.music"   "YouTube Music for Wear - streaming app (stopped, never opened)"
-    remove_pkg "com.google.android.marvin.talkback"      "TalkBack screen reader - accessibility is off (accessibility_enabled=0)"
+    # remove_pkg "com.google.android.marvin.talkback"      "TalkBack screen reader - accessibility is off (accessibility_enabled=0)"
     # remove_pkg "com.google.android.clockwork.flashlight" "Flashlight app (white screen) - launcher shortcut only"
 
     # ===== 2. Xiaomi vendor apps  (removed) =====
