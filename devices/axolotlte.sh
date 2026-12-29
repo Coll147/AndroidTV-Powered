@@ -31,7 +31,7 @@ packages() {
 
     # ===== 4. Extra services and weather provider  (removed) =====
     # remove_pkg "android.ext.services"                    "Android Extservices - notification adjustments/smart replies (5 MB RAM, SMS/LOC perms)"
-    remove_pkg "com.google.android.ext.shared"           "Ext Shared library - only used by android.ext.services (remove together)"
+    # remove_pkg "com.google.android.ext.shared"           "Ext Shared library - only used by android.ext.services (remove together)"
     # remove_pkg "com.google.android.wearable.dwf.weather" "Google default weather provider for watch faces - Xiaomi Weather is kept instead"
 
     # ===== 5. Voice assistant and speech  (removed) =====
@@ -122,7 +122,7 @@ packages() {
     # remove_pkg "com.xiaomi.recorder"                    "Voice recorder - KEEP: user uses it"
     # remove_pkg "com.xiaomi.account"                     "Xiaomi account service - KEEP: account used by Fitness/companion sync"
     # remove_pkg "com.google.android.deskclock"           "Google Clock (alarms, timer, stopwatch) - KEEP: alarms are a core watch function; not asked, uncomment to remove"
-    # remove_pkg "com.xiaomi.worldclock"                  "Xiaomi World Clock + alarm/bedtime broadcasts - KEEP: not asked, uncomment to remove (UID system)"
+    remove_pkg "com.xiaomi.worldclock"                  "Xiaomi World Clock + alarm/bedtime broadcasts - KEEP: not asked, uncomment to remove (UID system)"
     # remove_pkg "com.xiaomi.miservice"                   "UNKNOWN: Xiaomi MiService (persistent, UID system, boot receiver) - kept as precaution"
     # remove_pkg "com.xiaomi.wearos.firebase"             "UNKNOWN: Xiaomi Wear OS push/Firebase receiver (persistent, 0.28 mAh) - kept as precaution, may carry Fitness notifications"
 
